@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1 data-i18n="extName"></h1>
+      <div id="origin" class="origin"></div>
+    </header>
+
+    <p id="unsupported" class="note" data-i18n="unsupportedPage" hidden></p>
+
+    <main id="controls">
+      <label class="row master">
+        <input type="checkbox" id="enabled" />
+        <span data-i18n="enableForSite"></span>
+      </label>
+
+      <fieldset id="features">
+        <legend data-i18n="features"></legend>
+        <label class="row">
+          <input type="checkbox" data-feature="input" />
+          <span data-i18n="featureInput"></span>
+        </label>
+        <label class="row">
+          <input type="checkbox" data-feature="selection" />
+          <span data-i18n="featureSelection"></span>
+        </label>
+        <label class="row">
+          <input type="checkbox" data-feature="console" />
+          <span data-i18n="featureConsole"></span>
+        </label>
+        <label class="row">
+          <input type="checkbox" data-feature="code" />
+          <span data-i18n="featureCode"></span>
+        </label>
+      </fieldset>
+
+      <p id="error" class="error" hidden></p>
+      <p class="note" data-i18n="reloadNote"></p>
+      <button id="reload" data-i18n="reloadPage"></button>
+
+      <section class="detections">
+        <div class="detections-head">
+          <h2 data-i18n="detections"></h2>
+          <button id="clear-detections" class="small" data-i18n="clearDetections"></button>
+        </div>
+        <ul id="detection-list"></ul>
+        <p id="no-detections" class="note" data-i18n="noDetections"></p>
+      </section>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

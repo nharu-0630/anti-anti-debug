@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>anti-debug test page</title>
+    <style>
+      body {
+        user-select: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>anti-debug test page</h1>
+    <p id="text">Selectable text for the selection guard.</p>
+    <script>
+      'use strict';
+      window.__results = {
+        f12HandlerCalled: false,
+        contextMenuHandlerCalled: false,
+        selectHandlerCalled: false,
+        consoleIntact: false,
+        functionResult: null,
+        constructorResult: null,
+        evalResult: null,
+        trapTicks: 0,
+      };
+
+      // Input blocking
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'F12') {
+          window.__results.f12HandlerCalled = true;
+          e.preventDefault();
+        }
+      });
+      document.addEventListener('contextmenu', (e) => {
+        window.__results.contextMenuHandlerCalled = true;
+        e.preventDefault();
+      });
+      document.addEventListener('selectstart', (e) => {
+        window.__results.selectHandlerCalled = true;
+        e.preventDefault();
+      });
+
+      // Console tampering
+      const originalLog = console.log;
+      try {
+        console.log = function () {};
+      } catch {}
+      try {
+        Object.defineProperty(console, 'log', { value: function () {} });
+      } catch {}
+      console.clear();
+      window.__results.consoleIntact = console.log === originalLog;
+
+      // debugger traps via dynamic code
+      window.__results.functionResult = Function('debugger; return 42;')();
+      window.__results.constructorResult =
+        (function () {}).constructor('debugger; return 43;')();
+      const indirectEval = eval;
+      window.__results.evalResult = indirectEval('debugger; 44;');
+
+      // Timer trap: rebuilt callback must keep ticking without pausing
+      setInterval(function () {
+        debugger;
+        window.__results.trapTicks++;
+      }, 50);
+    </script>
+  </body>
+</html>

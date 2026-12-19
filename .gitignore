@@ -1,0 +1,6 @@
+node_modules/
+.browsers/
+*.zip
+.DS_Store
+# CI workflow is kept local until the gh token has the workflow scope
+.github/workflows/
