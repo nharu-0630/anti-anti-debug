@@ -46,7 +46,12 @@ Chrome拡張機能です。
   ブレークポイントは維持されます。DevToolsで設定したブレークポイントは
   拡張側セッションからは見えないため、resume前にpause位置のソース行を
   確認しています。`debugger` 文と同一行のブレークポイントは区別できず
-  resumeされます。
+  resumeされます。CDPモードは、content scriptが届かない子ターゲット
+  （sandboxed/opaque-origin iframe、dedicated/shared Worker、ページの
+  Service Worker）にも自動アタッチし、同様にトラップを自動resumeします
+  （flat sessions、Chrome 125+。それ以前はタブ本体のみ）。新規子
+  ターゲットはデバッガ有効化まで保留されるため、初回スクリプト内の
+  トラップが先にpauseすることはありません。
 
 ポップアップには、そのサイトで迎撃したもの（コンソール上書き試行、
 `Function("debugger")` 生成など）の件数も表示され、標準／フル／最小の
@@ -105,10 +110,11 @@ git clone https://github.com/nharu-0630/anti-anti-debug.git
 - パッチは原理的に検知可能です（プロパティdescriptor、タイミング、
   スタックトレース）。パッチ済み関数の `Function.prototype.toString` は
   `[native code]` を返しますが、本気のサイトには見抜かれます。
-- Service Workerと、content scriptが実行できない
-  sandboxed/opaque-originフレーム内のトラップは未対応です。ラップした
-  Workerの `location.href` はblob URLになり、`blob:` Workerを禁止する
-  ページCSPがあるとラップ済みWorkerがブロックされます。
+- Service Workerとsandboxed/opaque-originフレーム内のトラップは、
+  CDPモード有効中のみ対応します（content scriptが実行できないため）。
+  子ターゲット対応にはChrome 125+が必要です。ラップしたWorkerの
+  `location.href` はblob URLになり、`blob:` Workerを禁止するページCSPが
+  あるとラップ済みWorkerがブロックされます。
 - サーバー側検知、WASM内部、`chrome://` ページ、PDFビューアは対象外です。
 - `debugger` を含むタイマーコールバックは無害化したソースから再構築
   するため、そのコールバックのクロージャは失われます。

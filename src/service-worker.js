@@ -205,16 +205,46 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 // `debugger` statement does not pause at all, so those modes are
 // useless and were dropped. Auto-resume measured ~7ms per trap,
 // well under typical timing-detection thresholds (~100ms).
-const cdpSessions = new Map(); // tabId -> { origin, scripts, sourceCache }
+const cdpSessions = new Map(); // tabId -> { origin, scripts, sourceCache, children }
+// Child targets: flat sessions (Chrome 125+) let the tab session
+// auto-attach to related targets the content script cannot reach:
+// out-of-process / sandboxed iframes, dedicated/shared workers and the
+// page's service worker. Each child gets its own Debugger.enable and
+// the same source-verified auto-resume.
+async function cdpEnableTarget(tabId, sessionId) {
+  const target = sessionId ? { tabId, sessionId } : { tabId };
+  await chrome.debugger.sendCommand(target, 'Debugger.enable');
+  // Recurse: nested OOPIFs / nested workers are only visible from
+  // their parent target's session.
+  try {
+    await chrome.debugger.sendCommand(target, 'Target.setAutoAttach', {
+      autoAttach: true,
+      // Hold new child targets until Debugger.enable lands on them,
+      // so a trap in their first script cannot pause in DevTools
+      // before this session is ready. Released in the
+      // attachedToTarget handler below.
+      waitForDebuggerOnStart: true,
+      flatten: true,
+    });
+  } catch {
+    // Some target types do not support auto-attach; Debugger.enable
+    // on the target itself is the essential part.
+  }
+}
 
 async function cdpStart(tabId, origin) {
   await cdpStop(tabId);
   await chrome.debugger.attach({ tabId }, '1.3');
   // Register the session before Debugger.enable so the scriptParsed
   // replay for already-loaded scripts is captured.
-  cdpSessions.set(tabId, { origin, scripts: new Map(), sourceCache: new Map() });
+  cdpSessions.set(tabId, {
+    origin,
+    scripts: new Map(),
+    sourceCache: new Map(),
+    children: new Map(), // sessionId -> { type, url, scripts, sourceCache }
+  });
   try {
-    await chrome.debugger.sendCommand({ tabId }, 'Debugger.enable');
+    await cdpEnableTarget(tabId, null);
   } catch (error) {
     cdpSessions.delete(tabId);
     try {
@@ -239,14 +269,50 @@ async function cdpStop(tabId) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (typeof source.tabId !== 'number') return;
   const session = cdpSessions.get(source.tabId);
+  if (!session) return;
+  if (method === 'Target.attachedToTarget') {
+    const child = {
+      type: params.targetInfo?.type || '',
+      url: params.targetInfo?.url || '',
+      scripts: new Map(),
+      sourceCache: new Map(),
+    };
+    session.children.set(params.sessionId, child);
+    (async () => {
+      try {
+        await cdpEnableTarget(source.tabId, params.sessionId);
+      } finally {
+        // Always release a target held by waitForDebuggerOnStart,
+        // even if enabling failed, so the page never hangs.
+        await chrome.debugger
+          .sendCommand(
+            { tabId: source.tabId, sessionId: params.sessionId },
+            'Runtime.runIfWaitingForDebugger',
+          )
+          .catch(() => {});
+      }
+    })().catch(() => {});
+    return;
+  }
+  if (method === 'Target.detachedFromTarget') {
+    session.children.delete(params.sessionId);
+    return;
+  }
+  // Events from a child target carry its sessionId in the source.
+  const context = source.sessionId
+    ? session.children.get(source.sessionId)
+    : session;
+  if (!context) return;
+  const target = source.sessionId
+    ? { tabId: source.tabId, sessionId: source.sessionId }
+    : { tabId: source.tabId };
   if (method === 'Debugger.scriptParsed') {
     // Remember each script's start line so pause locations in inline
     // scripts can be mapped into the script source.
-    if (session) session.scripts.set(params.scriptId, params.startLine || 0);
+    context.scripts.set(params.scriptId, params.startLine || 0);
     return;
   }
   if (method !== 'Debugger.paused') return;
-  if (!session) return;
   if (params.hitBreakpoints && params.hitBreakpoints.length > 0) return;
   if (params.reason === 'exception' || params.reason === 'promiseRejection') return;
   // Breakpoints set by another client (DevTools) are not visible in
@@ -258,24 +324,24 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const location = params.callFrames?.[0]?.location;
     if (location?.scriptId) {
       try {
-        let lines = session.sourceCache.get(location.scriptId);
+        let lines = context.sourceCache.get(location.scriptId);
         if (!lines) {
           const { scriptSource } = await chrome.debugger.sendCommand(
-            { tabId: source.tabId },
+            target,
             'Debugger.getScriptSource',
             { scriptId: location.scriptId },
           );
           lines = scriptSource.split('\n');
-          session.sourceCache.set(location.scriptId, lines);
+          context.sourceCache.set(location.scriptId, lines);
         }
-        const startLine = session.scripts.get(location.scriptId) || 0;
+        const startLine = context.scripts.get(location.scriptId) || 0;
         const line = lines[location.lineNumber - startLine] || '';
         if (!/(^|[;{}])\s*debugger\b/.test(line)) return;
       } catch {
         // Source unavailable; fall through and resume.
       }
     }
-    await chrome.debugger.sendCommand({ tabId: source.tabId }, 'Debugger.resume');
+    await chrome.debugger.sendCommand(target, 'Debugger.resume');
     await recordDetection(session.origin, 'cdp-resume');
   })().catch(() => {});
 });
@@ -360,7 +426,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       if (message.type === 'aad:cdpState') {
         const session = cdpSessions.get(message.tabId);
-        sendResponse({ ok: true, active: Boolean(session) });
+        sendResponse({
+          ok: true,
+          active: Boolean(session),
+          children: session
+            ? [...session.children.values()].map(({ type, url }) => ({ type, url }))
+            : [],
+        });
         return;
       }
 

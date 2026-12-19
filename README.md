@@ -50,6 +50,13 @@ Each countermeasure can be toggled individually:
   before resuming, because breakpoints set in DevTools are not visible
   in the extension's session. A breakpoint on the very same line as a
   `debugger` statement is indistinguishable and will be resumed.
+  CDP mode also auto-attaches to child targets the content script
+  cannot reach — sandboxed/opaque-origin iframes, dedicated/shared
+  workers, and the page's service worker — and auto-resumes their
+  traps the same way (flat sessions, Chrome 125+; on older Chrome
+  only the tab itself is covered). New child targets are held until
+  the debugger is enabled on them, so a trap in their first script
+  cannot pause first.
 
 The popup also shows what was intercepted on the current site
 (e.g. console overwrite attempts, `Function("debugger")` creations),
@@ -111,8 +118,9 @@ Then load the cloned folder as an unpacked extension as above.
 - Patching is detectable in principle (property descriptors, timing,
   stack traces). Patched functions report `[native code]` from
   `Function.prototype.toString`, but a determined site can still tell.
-- Service workers, and traps inside sandboxed/opaque-origin frames
-  (where content scripts cannot run), are not covered. A wrapped
+- Traps inside service workers and sandboxed/opaque-origin frames
+  are covered only while CDP mode is active (content scripts cannot
+  run there), and child-target coverage needs Chrome 125+. A wrapped
   worker's `location.href` is a blob URL, and a page CSP that forbids
   `blob:` workers will block the wrapped worker.
 - Server-side detection, WASM internals, `chrome://` pages, and the

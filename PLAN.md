@@ -5,7 +5,11 @@
 Phase 3（CDPモード＋Worker）v0.3.0、Phase 4（設定ページ・プリセット・
 import/export・権限失効時の自動解除・パッケージング）v0.4.0 として
 GitHub公開済み。CIワークフロー（unit + e2e、Chrome for Testing）も
-push済み。残りはService Worker / sandboxedフレーム対応の検討。
+push済み。Phase 5（CDP子ターゲット対応: sandboxed/opaqueフレーム・
+Service Worker・Workerの自動アタッチ＋自動resume、Chrome 125+、
+minimum_chrome_versionは111のまま劣化許容）v0.5.0として公開済み。
+実測: sandboxトラップ302.9ms→1.5ms、SWトラップ302.0ms→1.4ms
+（外部CDPクライアント共存下、e2e 62/62）。
 
 Phase 3のPoC結果と実装:
 - CDP自動resume: インライン `debugger` のpauseを約2msでresume

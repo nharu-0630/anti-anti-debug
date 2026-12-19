@@ -9,5 +9,5 @@
     "package": "node scripts/package.mjs"
   },
   "type": "module",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

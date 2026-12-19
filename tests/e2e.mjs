@@ -62,7 +62,8 @@ class CdpTarget {
     this.eventQueue = new Map();
     this.ws.addEventListener('message', (event) => {
       const message = JSON.parse(event.data);
-      if (message.method) {
+      if (message.method && this.onEvent) this.onEvent(message);
+      if (message.method && !message.sessionId) {
         const waiters = this.eventWaiters.get(message.method);
         if (waiters && waiters.length > 0) {
           waiters.shift()(message.params);
@@ -81,13 +82,13 @@ class CdpTarget {
     });
   }
 
-  async send(method, params = {}) {
+  async send(method, params = {}, sessionId) {
     await this.ready;
     const id = this.nextId++;
     const result = new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
-    this.ws.send(JSON.stringify({ id, method, params }));
+    this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     return result;
   }
 
@@ -157,10 +158,11 @@ async function main() {
   // --- test page server ---
   const pageHtml = readFileSync(join(root, 'tests/pages/anti-debug.html'), 'utf8');
   const workerJs = readFileSync(join(root, 'tests/pages/worker.js'), 'utf8');
+  const swJs = readFileSync(join(root, 'tests/pages/sw.js'), 'utf8');
   const server = createServer((req, res) => {
-    if (req.url === '/worker.js') {
+    if (req.url === '/worker.js' || req.url === '/sw.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
-      res.end(workerJs);
+      res.end(req.url === '/worker.js' ? workerJs : swJs);
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -449,6 +451,27 @@ async function main() {
     // extension attaching via chrome.debugger at the same time also
     // verifies multi-client coexistence.
     await page.send('Debugger.enable');
+    // External client also auto-attaches to child targets (sandboxed
+    // iframe, service worker) and holds their pauses for 300ms,
+    // simulating DevTools with child targets visible.
+    page.onEvent = (message) => {
+      if (message.method === 'Target.attachedToTarget') {
+        page
+          .send('Debugger.enable', {}, message.params.sessionId)
+          .catch(() => {});
+      }
+      if (message.method === 'Debugger.paused' && message.sessionId) {
+        setTimeout(() => {
+          page.send('Debugger.resume', {}, message.sessionId).catch(() => {});
+        }, 300);
+      }
+    };
+    await page.send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    });
+    await page.evaluate('window.__swReady');
     const runTrap = () =>
       Promise.race([
         page.evaluate('window.__runInlineTrap()'),
@@ -466,6 +489,14 @@ async function main() {
     let duration = await trapPromise;
     console.log(`cdp baseline duration: ${duration.toFixed(1)}ms`);
     check('cdp baseline: pause held ~300ms', duration >= 250, `${duration.toFixed(1)}ms`);
+
+    // Baseline child traps: held by the external client.
+    duration = await page.evaluate('window.__runSandboxTrap()');
+    console.log(`cdp baseline sandbox duration: ${duration.toFixed(1)}ms`);
+    check('cdp baseline: sandboxed iframe trap held', duration >= 250, `${duration.toFixed(1)}ms`);
+    duration = await page.evaluate('window.__runSwTrap()');
+    console.log(`cdp baseline sw duration: ${duration.toFixed(1)}ms`);
+    check('cdp baseline: service worker trap held', duration >= 250, `${duration.toFixed(1)}ms`);
 
     // Open the popup with the tab id so CDP controls are usable.
     const tabId = await popup.evaluate(
@@ -496,6 +527,24 @@ async function main() {
     duration = await trapPromise;
     console.log(`cdp resume duration: ${duration.toFixed(1)}ms`);
     check('cdp resume: trap completes fast', duration < 100, `${duration.toFixed(1)}ms`);
+
+    // Child targets: extension auto-attached and auto-resumes their
+    // traps despite the external client holding pauses.
+    await waitFor(async () => {
+      const state = await cdpState();
+      const types = (state.children || []).map((child) => child.type);
+      return types.includes('iframe') && types.includes('service_worker');
+    }).catch(async (error) => {
+      console.log('cdp children diagnostics:', JSON.stringify(await cdpState()));
+      throw error;
+    });
+    check('cdp children: iframe + service_worker attached', true);
+    duration = await page.evaluate('window.__runSandboxTrap()');
+    console.log(`cdp sandbox duration: ${duration.toFixed(1)}ms`);
+    check('cdp children: sandboxed iframe trap fast', duration < 100, `${duration.toFixed(1)}ms`);
+    duration = await page.evaluate('window.__runSwTrap()');
+    console.log(`cdp sw duration: ${duration.toFixed(1)}ms`);
+    check('cdp children: service worker trap fast', duration < 100, `${duration.toFixed(1)}ms`);
 
     // User breakpoint on the line after the trap must NOT be
     // auto-resumed. (A breakpoint on the debugger line itself is
