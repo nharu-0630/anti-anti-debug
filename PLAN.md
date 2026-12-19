@@ -10,6 +10,13 @@ Service Worker・Workerの自動アタッチ＋自動resume、Chrome 125+、
 minimum_chrome_versionは111のまま劣化許容）v0.5.0として公開済み。
 実測: sandboxトラップ302.9ms→1.5ms、SWトラップ302.0ms→1.4ms
 （外部CDPクライアント共存下、e2e 62/62）。
+動的生成sandboxed iframeの初回スクリプト内トラップも検証済み
+（2026-12-19）: 外部クライアントを実DevTools相当
+（waitForDebuggerOnStart: true＋Debugger.enable＋解放、pauseは300ms保持）
+に寄せ、両クライアント接続後に生成する試行を15回実施し全て100ms未満
+（大半0.0〜0.1ms＝拡張側が先に解放し外部pause自体が発生しない。
+外部pauseが観測された1回も3.2msでresume）。実DevToolsフロントエンド
+そのものではないが、プロトコル手順は等価。e2e 63/63。
 
 Phase 3のPoC結果と実装:
 - CDP自動resume: インライン `debugger` のpauseを約2msでresume

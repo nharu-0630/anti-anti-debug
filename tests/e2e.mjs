@@ -454,13 +454,21 @@ async function main() {
     // External client also auto-attaches to child targets (sandboxed
     // iframe, service worker) and holds their pauses for 300ms,
     // simulating DevTools with child targets visible.
+    let externalChildPauses = 0;
     page.onEvent = (message) => {
       if (message.method === 'Target.attachedToTarget') {
-        page
-          .send('Debugger.enable', {}, message.params.sessionId)
-          .catch(() => {});
+        (async () => {
+          try {
+            await page.send('Debugger.enable', {}, message.params.sessionId);
+          } finally {
+            await page
+              .send('Runtime.runIfWaitingForDebugger', {}, message.params.sessionId)
+              .catch(() => {});
+          }
+        })().catch(() => {});
       }
       if (message.method === 'Debugger.paused' && message.sessionId) {
+        externalChildPauses++;
         setTimeout(() => {
           page.send('Debugger.resume', {}, message.sessionId).catch(() => {});
         }, 300);
@@ -468,7 +476,7 @@ async function main() {
     };
     await page.send('Target.setAutoAttach', {
       autoAttach: true,
-      waitForDebuggerOnStart: false,
+      waitForDebuggerOnStart: true,
       flatten: true,
     });
     await page.evaluate('window.__swReady');
@@ -545,6 +553,37 @@ async function main() {
     duration = await page.evaluate('window.__runSwTrap()');
     console.log(`cdp sw duration: ${duration.toFixed(1)}ms`);
     check('cdp children: service worker trap fast', duration < 100, `${duration.toFixed(1)}ms`);
+
+    const pausesBeforeDynamic = externalChildPauses;
+    const dynamicDurations = [];
+    for (let trial = 0; trial < 5; trial++) {
+      dynamicDurations.push(
+        await page.evaluate(`new Promise((resolve) => {
+          const frame = document.createElement('iframe');
+          frame.sandbox = 'allow-scripts';
+          frame.srcdoc =
+            '<script>const started = performance.now(); debugger;' +
+            'parent.postMessage(performance.now() - started, "*");<\\/script>';
+          const listener = (event) => {
+            if (event.source !== frame.contentWindow) return;
+            removeEventListener('message', listener);
+            frame.remove();
+            resolve(event.data);
+          };
+          addEventListener('message', listener);
+          document.body.appendChild(frame);
+        })`),
+      );
+    }
+    console.log(
+      `cdp dynamic sandbox durations: ${dynamicDurations.map((d) => d.toFixed(1)).join(', ')}ms ` +
+        `(external child pauses observed: ${externalChildPauses - pausesBeforeDynamic})`,
+    );
+    check(
+      'cdp children: dynamic sandboxed iframe first-script trap fast (5 trials)',
+      dynamicDurations.every((d) => d < 100),
+      dynamicDurations.map((d) => d.toFixed(1)).join(', '),
+    );
 
     // User breakpoint on the line after the trap must NOT be
     // auto-resumed. (A breakpoint on the debugger line itself is
