@@ -12,6 +12,8 @@ const DETECTION_LABELS = {
   'code-tamper': 'detectCodeTamper',
   'console-probe': 'detectConsoleProbe',
   'iframe-realm': 'detectIframeRealm',
+  'cdp-resume': 'detectCdpResume',
+  'worker-debugger': 'detectWorkerDebugger',
 };
 
 for (const el of document.querySelectorAll('[data-i18n]')) {
@@ -136,6 +138,39 @@ async function init() {
   document.getElementById('clear-detections').addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ type: 'aad:clearDetections', origin });
     renderDetections({});
+  });
+
+  // CDP mode is per-tab and independent of site enablement.
+  const cdpToggle = document.getElementById('cdp-toggle');
+  const cdpStatus = document.getElementById('cdp-status');
+  let cdpActive = false;
+  const renderCdp = () => {
+    cdpStatus.hidden = !cdpActive;
+    cdpToggle.textContent = chrome.i18n.getMessage(cdpActive ? 'cdpStop' : 'cdpStart');
+  };
+  if (typeof tabId === 'number') {
+    const cdpState = await chrome.runtime.sendMessage({ type: 'aad:cdpState', tabId });
+    cdpActive = Boolean(cdpState?.active);
+  } else {
+    cdpToggle.disabled = true;
+  }
+  renderCdp();
+  cdpToggle.addEventListener('click', async () => {
+    showError('');
+    if (typeof tabId !== 'number') return;
+    const response = cdpActive
+      ? await chrome.runtime.sendMessage({ type: 'aad:cdpStop', tabId })
+      : await chrome.runtime.sendMessage({
+          type: 'aad:cdpStart',
+          tabId,
+          origin,
+        });
+    if (!response?.ok) {
+      showError(response?.error || 'CDP mode failed.');
+      return;
+    }
+    cdpActive = !cdpActive;
+    renderCdp();
   });
 }
 

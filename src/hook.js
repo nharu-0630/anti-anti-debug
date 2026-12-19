@@ -483,6 +483,278 @@
     }
   }
 
+  // --- worker guard ---
+  // Workers get a bootstrap prepended to their script: the Worker /
+  // SharedWorker constructors are wrapped so the real script is loaded
+  // (importScripts / dynamic import / inlined data URL) only after the
+  // worker global has been patched the same way as a page realm.
+  // Limitations: the worker's location.href is a blob URL, a page CSP
+  // that forbids blob: workers will block the wrapped worker, and
+  // service workers are not covered.
+  function workerBootstrap(opts) {
+    'use strict';
+    const selfRef = globalThis;
+    try {
+      Object.defineProperty(selfRef, '__AAD_WORKER__', {
+        value: true,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+      Object.defineProperty(selfRef, '__AAD_INSTALLED__', {
+        value: true,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    } catch {
+      // Already marked.
+    }
+    let channel = null;
+    try {
+      channel = new BroadcastChannel('aad-detect');
+    } catch {
+      channel = null;
+    }
+    const reportWorker = () => {
+      try {
+        if (channel) channel.postMessage('worker-debugger');
+      } catch {
+        // Reporting must never break the worker.
+      }
+    };
+    const sanitize =
+      typeof opts.sanitizeSource === 'string'
+        ? (0, eval)('(' + opts.sanitizeSource + ')')
+        : null;
+    const lock = (target, prop, value) => {
+      try {
+        Object.defineProperty(target, prop, {
+          get: () => value,
+          set: () => {},
+          configurable: false,
+          enumerable: true,
+        });
+      } catch {
+        // Unforgeable; leave it.
+      }
+    };
+
+    if (opts.console && selfRef.console) {
+      const nativeConsole = selfRef.console;
+      for (const method of Object.keys(nativeConsole)) {
+        const original = nativeConsole[method];
+        if (typeof original !== 'function') continue;
+        lock(
+          nativeConsole,
+          method,
+          method === 'clear' ? function clear() {} : original,
+        );
+      }
+      lock(selfRef, 'console', nativeConsole);
+    }
+
+    if (opts.code && sanitize) {
+      const NativeFunction = selfRef.Function;
+      const sanitizeArgs = (args) => {
+        if (!args.length || typeof args[args.length - 1] !== 'string') return args;
+        const result = sanitize(args[args.length - 1]);
+        if (!result.removed) return args;
+        reportWorker();
+        const copy = [...args];
+        copy[copy.length - 1] = result.code;
+        return copy;
+      };
+      const wrapCtor = (NativeCtor) => {
+        const wrapper = function (...args) {
+          return NativeCtor(...sanitizeArgs(args));
+        };
+        wrapper.prototype = NativeCtor.prototype;
+        try {
+          Object.defineProperty(NativeCtor.prototype, 'constructor', {
+            value: wrapper,
+            writable: false,
+            configurable: false,
+            enumerable: false,
+          });
+        } catch {
+          // Leave the prototype as-is.
+        }
+        return wrapper;
+      };
+      lock(selfRef, 'Function', wrapCtor(NativeFunction));
+      try {
+        const ctors = NativeFunction(
+          'return [Object.getPrototypeOf(async function () {}).constructor,' +
+            'Object.getPrototypeOf(function* () {}).constructor,' +
+            'Object.getPrototypeOf(async function* () {}).constructor];',
+        )();
+        for (const ctor of ctors) wrapCtor(ctor);
+      } catch {
+        // Intrinsics unavailable.
+      }
+      const nativeEval = selfRef.eval;
+      lock(selfRef, 'eval', function aadEvalFn(code) {
+        if (typeof code === 'string') {
+          const result = sanitize(code);
+          if (result.removed) {
+            reportWorker();
+            return nativeEval(result.code);
+          }
+        }
+        return nativeEval(code);
+      });
+      const sanitizeCallback = (callback) => {
+        if (typeof callback === 'string') {
+          const result = sanitize(callback);
+          if (result.removed) {
+            reportWorker();
+            return result.code;
+          }
+          return callback;
+        }
+        if (typeof callback !== 'function') return callback;
+        let source;
+        try {
+          source = Function.prototype.toString.call(callback);
+        } catch {
+          return callback;
+        }
+        if (!source.includes('debugger')) return callback;
+        const result = sanitize(source);
+        if (!result.removed) return callback;
+        reportWorker();
+        try {
+          const rebuilt = NativeFunction('return (' + result.code + ');')();
+          if (typeof rebuilt !== 'function') return callback;
+          return function (...args) {
+            try {
+              return rebuilt.apply(this, args);
+            } catch {
+              return undefined;
+            }
+          };
+        } catch {
+          return function () {};
+        }
+      };
+      for (const name of ['setTimeout', 'setInterval']) {
+        const native = selfRef[name];
+        lock(selfRef, name, function (callback, delay, ...rest) {
+          return native.call(selfRef, sanitizeCallback(callback), delay, ...rest);
+        });
+      }
+    }
+
+    // Resolve relative importScripts against the original script URL,
+    // since this worker's own URL is a blob.
+    if (typeof selfRef.importScripts === 'function' && opts.originalUrl) {
+      const nativeImportScripts = selfRef.importScripts;
+      selfRef.importScripts = function (...urls) {
+        return nativeImportScripts(
+          ...urls.map((url) => {
+            try {
+              return new URL(url, opts.originalUrl).href;
+            } catch {
+              return url;
+            }
+          }),
+        );
+      };
+    }
+
+    // Nested workers get the same bootstrap.
+    if (opts.worker && typeof selfRef.Worker === 'function') {
+      const NativeWorker = selfRef.Worker;
+      const aadWorker = function (scriptURL, options) {
+        try {
+          const url = new URL(scriptURL, opts.originalUrl || selfRef.location.href);
+          const nestedOpts = { ...opts, originalUrl: url.href };
+          const code =
+            '(' + opts.bootstrapSource + ')(' + JSON.stringify(nestedOpts) + ');\n' +
+            (options && options.type === 'module'
+              ? 'await import(' + JSON.stringify(url.href) + ');'
+              : 'importScripts(' + JSON.stringify(url.href) + ');');
+          const blobUrl = URL.createObjectURL(
+            new Blob([code], { type: 'text/javascript' }),
+          );
+          return new NativeWorker(blobUrl, options);
+        } catch {
+          return new NativeWorker(scriptURL, options);
+        }
+      };
+      aadWorker.prototype = NativeWorker.prototype;
+      lock(selfRef, 'Worker', aadWorker);
+    }
+  }
+
+  function decodeDataUrl(url) {
+    const comma = url.indexOf(',');
+    if (comma < 0) return '';
+    const meta = url.slice(0, comma);
+    const data = url.slice(comma + 1);
+    if (/;base64$/i.test(meta)) {
+      const binary = atob(data);
+      const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+      return new TextDecoder().decode(bytes);
+    }
+    return decodeURIComponent(data);
+  }
+
+  function installWorkerGuard(win) {
+    // Detection reports from workers arrive over BroadcastChannel;
+    // listen only in the top frame to avoid duplicate counts.
+    try {
+      if (win === win.top && typeof win.BroadcastChannel === 'function') {
+        const channel = new win.BroadcastChannel('aad-detect');
+        channel.onmessage = (event) => {
+          if (event.data === 'worker-debugger') report('worker-debugger');
+        };
+      }
+    } catch {
+      // BroadcastChannel unavailable; guard still applies.
+    }
+
+    const bootstrapSource = workerBootstrap.toString();
+    const wrapConstructor = (NativeCtor, name) => {
+      if (typeof NativeCtor !== 'function') return;
+      const wrapper = camouflage(function (scriptURL, options) {
+        try {
+          const url = new URL(scriptURL, win.location.href);
+          const opts = {
+            sanitizeSource: typeof sanitize === 'function' ? sanitize.toString() : null,
+            originalUrl: url.href,
+            code: Boolean(config.code),
+            console: Boolean(config.console),
+            worker: true,
+            bootstrapSource,
+          };
+          let code = `(${bootstrapSource})(${JSON.stringify(opts)});\n`;
+          if (url.protocol === 'data:') {
+            code += decodeDataUrl(url.href);
+          } else if (options && options.type === 'module') {
+            code += `await import(${JSON.stringify(url.href)});`;
+          } else {
+            code += `importScripts(${JSON.stringify(url.href)});`;
+          }
+          const blobUrl = win.URL.createObjectURL(
+            new win.Blob([code], { type: 'text/javascript' }),
+          );
+          const instance = new NativeCtor(blobUrl, options);
+          // Revoke later; revoking immediately can race worker startup.
+          win.setTimeout(() => win.URL.revokeObjectURL(blobUrl), 30000);
+          return instance;
+        } catch {
+          return new NativeCtor(scriptURL, options);
+        }
+      }, name, NativeCtor.length);
+      wrapper.prototype = NativeCtor.prototype;
+      lockProperty(win, name, wrapper, () => report('code-tamper'));
+    };
+    wrapConstructor(win.Worker, 'Worker');
+    wrapConstructor(win.SharedWorker, 'SharedWorker');
+  }
+
   function installGuards(win) {
     if (config.input) installInputGuard(win);
     if (config.selection) installSelectionGuard(win);
@@ -491,6 +763,7 @@
     }
     if (config.code) installCodeGuard(win);
     if (config.detect) installDetectGuard(win);
+    if (config.worker) installWorkerGuard(win);
   }
 
   // Patch a same-origin realm the content script did not run in,

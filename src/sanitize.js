@@ -8,21 +8,22 @@
 //
 // Loaded as a MAIN-world content script before hook.js; hook.js reads
 // globalThis.__AAD_SANITIZE__ and deletes it before page code runs.
+// The function is self-contained (no closure dependencies) so hook.js
+// can embed its source into worker bootstraps via Function#toString.
 (function () {
   'use strict';
 
-  const REGEX_ALLOWED_AFTER = new Set([
-    '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';',
-    '+', '-', '*', '%', '<', '>', '^', '~',
-  ]);
-  const REGEX_ALLOWED_AFTER_WORD = new Set([
-    'return', 'typeof', 'case', 'delete', 'void', 'in', 'instanceof',
-    'new', 'throw', 'else', 'do', 'yield', 'await',
-  ]);
-  const IDENT_START = /[A-Za-z_$]/;
-  const IDENT_PART = /[A-Za-z0-9_$]/;
-
   function sanitizeDebugger(code) {
+    const REGEX_ALLOWED_AFTER = new Set([
+      '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';',
+      '+', '-', '*', '%', '<', '>', '^', '~',
+    ]);
+    const REGEX_ALLOWED_AFTER_WORD = new Set([
+      'return', 'typeof', 'case', 'delete', 'void', 'in', 'instanceof',
+      'new', 'throw', 'else', 'do', 'yield', 'await',
+    ]);
+    const IDENT_START = /[A-Za-z_$]/;
+    const IDENT_PART = /[A-Za-z0-9_$]/;
     let out = '';
     let removed = 0;
     let i = 0;

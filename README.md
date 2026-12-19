@@ -37,6 +37,20 @@ Each countermeasure can be toggled individually:
   code can borrow its pristine `Function`. Patched functions report
   `[native code]` from `Function.prototype.toString`.
 
+- **Worker traps** — `Worker`/`SharedWorker` constructors are wrapped
+  so a bootstrap patches the worker global (Function/eval/timers/
+  console, nested workers) before the real script loads via
+  `importScripts`, dynamic `import()`, or an inlined data URL.
+- **CDP mode** (per tab, started from the popup) — for `debugger`
+  statements written directly in page scripts, which a content script
+  cannot rewrite. The extension attaches via `chrome.debugger`
+  (Chrome shows a debugging banner) and auto-resumes pauses caused by
+  `debugger` statements (~2ms per trap measured), while preserving
+  your own breakpoints: the pause location's source line is checked
+  before resuming, because breakpoints set in DevTools are not visible
+  in the extension's session. A breakpoint on the very same line as a
+  `debugger` statement is indistinguishable and will be resumed.
+
 The popup also shows what was intercepted on the current site
 (e.g. console overwrite attempts, `Function("debugger")` creations).
 
@@ -51,7 +65,10 @@ lookup would lose the race against page scripts.
 
 The extension holds **no broad host permission**: enabling a site
 requests optional host permission for that origin only, and disabling
-the site gives it back. No data leaves the browser.
+the site gives it back. No data leaves the browser. It does declare
+the `debugger` permission for CDP mode (it cannot be optional), which
+Chrome surfaces at install time; CDP mode itself only attaches when
+you start it from the popup.
 
 ## Install
 
@@ -82,14 +99,16 @@ Then load the cloned folder as an unpacked extension as above.
 ## Limitations (honest list)
 
 - `debugger` statements written directly in inline or external scripts,
-  and direct `eval`, cannot be rewritten from a content script. A
-  CDP-based mode (`chrome.debugger`) is planned for that; see
-  [PLAN.md](PLAN.md).
+  and direct `eval`, cannot be rewritten from a content script; use
+  CDP mode for those. CDP mode must be started per tab and shows
+  Chrome's debugging banner while active.
 - Patching is detectable in principle (property descriptors, timing,
   stack traces). Patched functions report `[native code]` from
   `Function.prototype.toString`, but a determined site can still tell.
-- Traps inside Workers, and inside sandboxed/opaque-origin frames
-  (where content scripts cannot run), are not covered yet (planned).
+- Service workers, and traps inside sandboxed/opaque-origin frames
+  (where content scripts cannot run), are not covered. A wrapped
+  worker's `location.href` is a blob URL, and a page CSP that forbids
+  `blob:` workers will block the wrapped worker.
 - Server-side detection, WASM internals, `chrome://` pages, and the
   PDF viewer are out of scope.
 - Timer callbacks containing `debugger` are rebuilt from sanitized
@@ -112,8 +131,7 @@ that disabling restores baseline behavior.
 
 ## Roadmap
 
-See [PLAN.md](PLAN.md): an optional CDP mode for inline `debugger`
-statements, Worker traps, and settings profiles.
+See [PLAN.md](PLAN.md): settings profiles and further hardening.
 
 ## License
 

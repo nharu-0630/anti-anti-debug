@@ -32,6 +32,14 @@
         srcdocInstalled: null,
         blobInstalled: null,
         outerConfigurable: null,
+        inlineTrapCount: 0,
+        inlineTrapDurationMs: null,
+        workerInstalled: null,
+        workerTicks: 0,
+        workerFunctionResult: null,
+        sharedWorkerInstalled: null,
+        fileWorkerInstalled: null,
+        fileWorkerFunctionResult: null,
       };
 
       // Input blocking
@@ -134,6 +142,93 @@
           document.body.appendChild(f);
         }),
       ]);
+
+      // Inline debugger trap: written directly in the page script, so
+      // only CDP mode can neutralize it. The e2e test sets a breakpoint
+      // on the marked line to verify user breakpoints are preserved.
+      window.__runInlineTrap = function () {
+        const started = performance.now();
+        debugger; // inline-trap
+        window.__results.inlineTrapCount++;
+        window.__results.inlineTrapDurationMs = performance.now() - started;
+        return window.__results.inlineTrapDurationMs;
+      };
+
+      // Workers: blob worker, same-origin worker, shared worker.
+      window.__workersReady = new Promise((resolve) => {
+        let readyCount = 0;
+        const done = () => {
+          readyCount++;
+          if (readyCount >= 3) resolve(true);
+        };
+        setTimeout(() => resolve(false), 4000);
+        try {
+          const blobWorker = new Worker(
+            URL.createObjectURL(
+              new Blob(
+                [
+                  `postMessage({ type: 'ready', installed: Boolean(globalThis.__AAD_WORKER__), functionResult: Function('debugger; return 46;')() });
+                   setInterval(function () { debugger; postMessage({ type: 'tick' }); }, 50);`,
+                ],
+                { type: 'text/javascript' },
+              ),
+            ),
+          );
+          blobWorker.onerror = (event) => {
+            window.__results.workerInstalled = 'error: ' + event.message;
+            done();
+          };
+          blobWorker.onmessage = (event) => {
+            if (event.data.type === 'ready') {
+              window.__results.workerInstalled = event.data.installed;
+              window.__results.workerFunctionResult = event.data.functionResult;
+              done();
+            } else if (event.data.type === 'tick') {
+              window.__results.workerTicks++;
+            }
+          };
+        } catch (error) {
+          window.__results.workerInstalled = String(error);
+          done();
+        }
+        try {
+          const fileWorker = new Worker('/worker.js');
+          fileWorker.onerror = (event) => {
+            window.__results.fileWorkerInstalled = 'error: ' + event.message;
+            done();
+          };
+          fileWorker.onmessage = (event) => {
+            if (event.data.type === 'ready') {
+              window.__results.fileWorkerInstalled = event.data.installed;
+              window.__results.fileWorkerFunctionResult = event.data.functionResult;
+              done();
+            }
+          };
+        } catch (error) {
+          window.__results.fileWorkerInstalled = String(error);
+          done();
+        }
+        try {
+          const shared = new SharedWorker(
+            URL.createObjectURL(
+              new Blob(
+                [
+                  `onconnect = (event) => { const port = event.ports[0]; port.postMessage({ installed: Boolean(globalThis.__AAD_WORKER__) }); };`,
+                ],
+                { type: 'text/javascript' },
+              ),
+            ),
+          );
+          shared.port.onmessage = (event) => {
+            window.__results.sharedWorkerInstalled = event.data.installed;
+            done();
+          };
+          shared.port.start();
+        } catch (error) {
+          window.__results.sharedWorkerInstalled = String(error);
+          done();
+        }
+      });
 
       // Timer trap: rebuilt callback must keep ticking without pausing
       setInterval(function () {

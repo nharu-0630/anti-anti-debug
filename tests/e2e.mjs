@@ -58,8 +58,20 @@ class CdpTarget {
       this.ws.addEventListener('open', resolve, { once: true });
       this.ws.addEventListener('error', reject, { once: true });
     });
+    this.eventWaiters = new Map();
+    this.eventQueue = new Map();
     this.ws.addEventListener('message', (event) => {
       const message = JSON.parse(event.data);
+      if (message.method) {
+        const waiters = this.eventWaiters.get(message.method);
+        if (waiters && waiters.length > 0) {
+          waiters.shift()(message.params);
+        } else {
+          const queue = this.eventQueue.get(message.method) || [];
+          queue.push(message.params);
+          this.eventQueue.set(message.method, queue);
+        }
+      }
       if (message.id && this.pending.has(message.id)) {
         const { resolve, reject } = this.pending.get(message.id);
         this.pending.delete(message.id);
@@ -97,6 +109,7 @@ class CdpTarget {
     const point = await this.evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return null;
+      el.scrollIntoView({ block: 'center' });
       const rect = el.getBoundingClientRect();
       return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     })()`);
@@ -112,6 +125,25 @@ class CdpTarget {
     }
   }
 
+  clearEvents(method) {
+    this.eventQueue.delete(method);
+  }
+
+  waitEvent(method, timeoutMs = 5000) {
+    const queue = this.eventQueue.get(method);
+    if (queue && queue.length > 0) return Promise.resolve(queue.shift());
+    return Promise.race([
+      new Promise((resolve) => {
+        const waiters = this.eventWaiters.get(method) || [];
+        waiters.push(resolve);
+        this.eventWaiters.set(method, waiters);
+      }),
+      sleep(timeoutMs).then(() => {
+        throw new Error(`timed out waiting for ${method}`);
+      }),
+    ]);
+  }
+
   close() {
     this.ws.close();
   }
@@ -124,7 +156,13 @@ async function main() {
 
   // --- test page server ---
   const pageHtml = readFileSync(join(root, 'tests/pages/anti-debug.html'), 'utf8');
+  const workerJs = readFileSync(join(root, 'tests/pages/worker.js'), 'utf8');
   const server = createServer((req, res) => {
+    if (req.url === '/worker.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.end(workerJs);
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(pageHtml);
   });
@@ -254,6 +292,10 @@ async function main() {
     ).catch(() => {});
 
     await page.evaluate('window.__framesReady.then(() => true)');
+    await page.evaluate('window.__workersReady.then(() => true)');
+    await waitFor(() => page.evaluate('window.__results.workerTicks > 0'), 5000).catch(
+      () => {},
+    );
     const protectedState = await page.evaluate(dispatchInputs);
     console.log('baseline results:', JSON.stringify(baseline.results));
     console.log('protected results:', JSON.stringify(protectedState.results));
@@ -282,6 +324,12 @@ async function main() {
     check('protected: contentWindow getter patched', iframeGetterConfigurable === false);
     const outerEqualsInner = await page.evaluate('window.outerWidth === window.innerWidth');
     check('protected: outerWidth equals innerWidth', outerEqualsInner === true);
+    check('protected: blob worker bootstrapped', r.workerInstalled === true);
+    check('protected: blob worker Function sanitized', r.workerFunctionResult === 46);
+    check('protected: blob worker trap ticks', r.workerTicks > 0, `ticks=${r.workerTicks}`);
+    check('protected: file worker bootstrapped', r.fileWorkerInstalled === true);
+    check('protected: file worker Function sanitized', r.fileWorkerFunctionResult === 47);
+    check('protected: shared worker bootstrapped', r.sharedWorkerInstalled === true);
 
     // Detection counts recorded by the service worker (messages from
     // the bridge are async, so poll briefly).
@@ -307,19 +355,132 @@ async function main() {
       'eval-debugger',
       'timer-debugger',
       'console-probe',
+      'worker-debugger',
     ]) {
       check(`detection recorded: ${kind}`, (detections[kind] || 0) > 0);
     }
 
+    // --- CDP mode PoC ---
+    // The test harness itself is an external CDP client with the
+    // Debugger domain enabled, simulating DevTools being open. The
+    // extension attaching via chrome.debugger at the same time also
+    // verifies multi-client coexistence.
+    await page.send('Debugger.enable');
+    const runTrap = () =>
+      Promise.race([
+        page.evaluate('window.__runInlineTrap()'),
+        sleep(8000).then(() => { throw new Error('inline trap timed out (page left paused?)'); }),
+      ]);
+    const trapLine = pageHtml.split('\n').findIndex((line) => line.includes('// inline-trap'));
+    console.log(`inline trap line: ${trapLine}`);
+
+    // Baseline: inline debugger pauses until the external client resumes.
+    let trapPromise = page.evaluate('window.__runInlineTrap()');
+    let paused = await page.waitEvent('Debugger.paused');
+    check('cdp baseline: inline debugger pauses', paused.reason === 'other', paused.reason);
+    await sleep(300);
+    await page.send('Debugger.resume');
+    let duration = await trapPromise;
+    console.log(`cdp baseline duration: ${duration.toFixed(1)}ms`);
+    check('cdp baseline: pause held ~300ms', duration >= 250, `${duration.toFixed(1)}ms`);
+
+    // Open the popup with the tab id so CDP controls are usable.
+    const tabId = await popup.evaluate(
+      `chrome.tabs.query({}).then((tabs) => tabs.find((t) => t.url?.includes('anti-debug'))?.id)`,
+    );
+    await popup.send('Page.navigate', {
+      url: `${popupUrl}&tabId=${tabId}`,
+    });
+    await waitFor(() =>
+      popup.evaluate(`document.getElementById('origin')?.textContent === ${JSON.stringify(origin)}`),
+    );
+    const cdpState = () =>
+      popup.evaluate(
+        `chrome.runtime.sendMessage({ type: 'aad:cdpState', tabId: ${tabId} })`,
+      );
+
+    // Resume mode: extension auto-resumes the debugger pause.
+    console.log(`cdp tabId: ${tabId}`);
+    await popup.click('#cdp-toggle');
+    await waitFor(async () => (await cdpState()).active).catch(async (error) => {
+      const diag = await popup.evaluate(
+        `({ error: document.getElementById('error')?.textContent, toggle: document.getElementById('cdp-toggle')?.textContent })`,
+      );
+      console.log('cdp start diagnostics:', JSON.stringify(diag));
+      throw error;
+    });
+    trapPromise = page.evaluate('window.__runInlineTrap()');
+    duration = await trapPromise;
+    console.log(`cdp resume duration: ${duration.toFixed(1)}ms`);
+    check('cdp resume: trap completes fast', duration < 100, `${duration.toFixed(1)}ms`);
+
+    // User breakpoint on the line after the trap must NOT be
+    // auto-resumed. (A breakpoint on the debugger line itself is
+    // indistinguishable from the trap and is resumed; see PLAN.md.)
+    const breakpoint = await page.send('Debugger.setBreakpointByUrl', {
+      url: pageUrl,
+      lineNumber: trapLine + 1,
+      columnNumber: 0,
+    });
+    check('cdp: breakpoint set', Boolean(breakpoint.breakpointId));
+    page.clearEvents('Debugger.paused');
+    trapPromise = page.evaluate('window.__runInlineTrap()');
+    // First pause is the debugger statement (auto-resumed), second is
+    // the user breakpoint.
+    paused = await page.waitEvent('Debugger.paused');
+    if (!(paused.hitBreakpoints || []).length) {
+      paused = await page.waitEvent('Debugger.paused');
+    }
+    check(
+      'cdp resume: user breakpoint pauses',
+      (paused.hitBreakpoints || []).length > 0,
+      JSON.stringify(paused.hitBreakpoints),
+    );
+    await sleep(300);
+    await page.send('Debugger.resume');
+    duration = await trapPromise;
+    console.log(`cdp breakpoint duration: ${duration.toFixed(1)}ms`);
+    check('cdp resume: breakpoint held ~300ms', duration >= 250, `${duration.toFixed(1)}ms`);
+
+    // Stop CDP mode; the inline trap pauses again for the external
+    // client (proving detach worked).
+    await popup.click('#cdp-toggle'); // stop
+    await waitFor(async () => !(await cdpState()).active);
+    await page.send('Debugger.removeBreakpoint', {
+      breakpointId: breakpoint.breakpointId,
+    });
+    page.clearEvents('Debugger.paused');
+    trapPromise = page.evaluate('window.__runInlineTrap()');
+    paused = await page.waitEvent('Debugger.paused');
+    check('cdp stopped: inline debugger pauses again', paused.reason === 'other');
+    await page.send('Debugger.resume');
+    await trapPromise;
+
+    const cdpDetections = await popup.evaluate(
+      `chrome.runtime.sendMessage({ type: 'aad:getState', origin: ${JSON.stringify(origin)} })`,
+    );
+    check(
+      'detection recorded: cdp-resume',
+      (cdpDetections.detections?.['cdp-resume'] || 0) > 0,
+      JSON.stringify(cdpDetections.detections),
+    );
+
     // Disable again and confirm the page is back to baseline behavior.
+    // Turn off the external debugger first, or the unprotected page's
+    // timer trap would pause it on reload.
+    await page.send('Debugger.disable');
+    console.log('disabling site protection...');
     await popup.click('#enabled');
+    console.log('disable clicked');
     await waitFor(() =>
       popup.evaluate(
         `chrome.scripting.getRegisteredContentScripts().then((s) => s.length === 0)`,
       ),
     );
+    console.log('scripts unregistered, reloading page...');
     await page.send('Page.reload');
     await waitFor(() => page.evaluate('Boolean(window.__results)'));
+    console.log('page reloaded');
     const afterDisable = await page.evaluate(dispatchInputs);
     check('disabled: F12 handler runs again', afterDisable.results.f12HandlerCalled === true);
     check('disabled: console.log overwritten again', afterDisable.results.consoleIntact === false);

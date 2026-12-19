@@ -40,6 +40,17 @@
           <input type="checkbox" data-feature="detect" />
           <span data-i18n="featureDetect"></span>
         </label>
+        <label class="row">
+          <input type="checkbox" data-feature="worker" />
+          <span data-i18n="featureWorker"></span>
+        </label>
+      </fieldset>
+
+      <fieldset id="cdp">
+        <legend data-i18n="cdpTitle"></legend>
+        <p class="note" data-i18n="cdpNote"></p>
+        <p id="cdp-status" class="note" data-i18n="cdpActive" hidden></p>
+        <button id="cdp-toggle" data-i18n="cdpStart"></button>
       </fieldset>
 
       <p id="error" class="error" hidden></p>

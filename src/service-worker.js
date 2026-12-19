@@ -33,7 +33,7 @@ function scriptsFor(origin, features) {
     (name) => `src/config/${name}.js`,
   );
   const mainJs = [...configFiles];
-  if (features.code) mainJs.push('src/sanitize.js');
+  if (features.code || features.worker) mainJs.push('src/sanitize.js');
   mainJs.push('src/hook.js');
   return [
     {
@@ -165,6 +165,103 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   }
 });
 
+// --- CDP mode ---
+// Inline/external-script `debugger` statements and direct eval cannot
+// be rewritten from a content script. CDP mode attaches to the tab via
+// chrome.debugger (Chrome shows a "debugging" banner while attached)
+// and auto-resumes pauses caused by `debugger` statements, while
+// preserving the user's own breakpoints.
+//
+// PoC finding (2026-12-19, Chrome for Testing 159): the alternatives
+// Debugger.setSkipAllPauses and Debugger.setBlackboxPatterns only
+// affect this extension's own debugger session; a pause in DevTools
+// (a separate client) still happens. With DevTools closed a
+// `debugger` statement does not pause at all, so those modes are
+// useless and were dropped. Auto-resume measured ~7ms per trap,
+// well under typical timing-detection thresholds (~100ms).
+const cdpSessions = new Map(); // tabId -> { origin, scripts, sourceCache }
+
+async function cdpStart(tabId, origin) {
+  await cdpStop(tabId);
+  await chrome.debugger.attach({ tabId }, '1.3');
+  // Register the session before Debugger.enable so the scriptParsed
+  // replay for already-loaded scripts is captured.
+  cdpSessions.set(tabId, { origin, scripts: new Map(), sourceCache: new Map() });
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Debugger.enable');
+  } catch (error) {
+    cdpSessions.delete(tabId);
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch {
+      // Already detached.
+    }
+    throw error;
+  }
+}
+
+async function cdpStop(tabId) {
+  if (!cdpSessions.has(tabId)) return;
+  cdpSessions.delete(tabId);
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch {
+    // Already detached (tab closed, DevTools took over, ...).
+  }
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (typeof source.tabId !== 'number') return;
+  const session = cdpSessions.get(source.tabId);
+  if (method === 'Debugger.scriptParsed') {
+    // Remember each script's start line so pause locations in inline
+    // scripts can be mapped into the script source.
+    if (session) session.scripts.set(params.scriptId, params.startLine || 0);
+    return;
+  }
+  if (method !== 'Debugger.paused') return;
+  if (!session) return;
+  if (params.hitBreakpoints && params.hitBreakpoints.length > 0) return;
+  if (params.reason === 'exception' || params.reason === 'promiseRejection') return;
+  // Breakpoints set by another client (DevTools) are not visible in
+  // this session's hitBreakpoints, so verify the pause location is
+  // actually a `debugger` statement before resuming. A user breakpoint
+  // on the very same line as a `debugger` statement is indistinguishable
+  // and will be resumed; breakpoints on other lines are preserved.
+  (async () => {
+    const location = params.callFrames?.[0]?.location;
+    if (location?.scriptId) {
+      try {
+        let lines = session.sourceCache.get(location.scriptId);
+        if (!lines) {
+          const { scriptSource } = await chrome.debugger.sendCommand(
+            { tabId: source.tabId },
+            'Debugger.getScriptSource',
+            { scriptId: location.scriptId },
+          );
+          lines = scriptSource.split('\n');
+          session.sourceCache.set(location.scriptId, lines);
+        }
+        const startLine = session.scripts.get(location.scriptId) || 0;
+        const line = lines[location.lineNumber - startLine] || '';
+        if (!/(^|[;{}])\s*debugger\b/.test(line)) return;
+      } catch {
+        // Source unavailable; fall through and resume.
+      }
+    }
+    await chrome.debugger.sendCommand({ tabId: source.tabId }, 'Debugger.resume');
+    await recordDetection(session.origin, 'cdp-resume');
+  })().catch(() => {});
+});
+
+chrome.debugger.onDetach.addListener((source) => {
+  if (typeof source.tabId === 'number') cdpSessions.delete(source.tabId);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  cdpSessions.delete(tabId);
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
@@ -220,6 +317,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         delete detections[message.origin];
         await chrome.storage.session.set({ [DETECTIONS_KEY]: detections });
         sendResponse({ ok: true });
+        return;
+      }
+
+      if (message.type === 'aad:cdpStart') {
+        await cdpStart(message.tabId, message.origin);
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (message.type === 'aad:cdpStop') {
+        await cdpStop(message.tabId);
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (message.type === 'aad:cdpState') {
+        const session = cdpSessions.get(message.tabId);
+        sendResponse({ ok: true, active: Boolean(session) });
         return;
       }
 

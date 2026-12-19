@@ -1,8 +1,26 @@
 # Anti-Anti-Debug Chrome拡張 計画
 
 作成: 2026-12-19
-状態: Phase 1（MVP）v0.1.0、Phase 2（検知回避）v0.2.0 としてGitHub公開済み。
-Phase 3以降（CDPモード・Worker）は未着手。
+状態: Phase 1（MVP）v0.1.0、Phase 2（検知回避）v0.2.0、
+Phase 3（CDPモード＋Worker）v0.3.0 としてGitHub公開済み。
+
+Phase 3のPoC結果と実装:
+- CDP自動resume: インライン `debugger` のpauseを約2msでresume
+  （ソース行確認＋キャッシュ後）。時刻計測型検知の閾値（100ms前後）には
+  十分収まる。
+- `setSkipAllPauses` / `setBlackboxPatterns` は自セッションにしか効かず、
+  DevTools側のpauseは止められないことを実測で確認し、不採用。
+  DevToolsを閉じていれば `debugger` は元々pauseしないため無意味。
+- DevToolsで設定したブレークポイントは拡張セッションの
+  hitBreakpointsに見えない。pause位置のソース行が `debugger` 文か
+  確認してからresumeすることで、他行のブレークポイントを維持。
+  同一行のブレークポイントは区別できずresumeされる（限界として明記）。
+- 外部CDPクライアント（DevTools相当）と拡張の同時アタッチは共存可能。
+- Worker: Worker/SharedWorkerコンストラクタをラップし、ブートストラップ
+  前置＋importScripts/動的import/data URLインラインで本来のスクリプトを
+  読む。ネストWorker、相対importScripts解決、BroadcastChannel経由の
+  検知カウントに対応。sanitize関数は自己完結化してソース埋め込み可能にした。
+- e2e 50/50通過（Chrome for Testing 159）。
 
 Phase 2で実装したもの:
 - detectガード（デフォルトON、個別トグル）: outerWidth/outerHeight偽装、

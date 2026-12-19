@@ -35,6 +35,19 @@ Chrome拡張機能です。
   パッチします。パッチ済み関数の `Function.prototype.toString` は
   `[native code]` を返します。
 
+- **Workerトラップ** — `Worker`/`SharedWorker` コンストラクタをラップし、
+  本来のスクリプトが `importScripts` / 動的 `import()` / インライン化した
+  data URLで読み込まれる前に、ブートストラップがWorkerグローバル
+  （Function/eval/タイマー/console、ネストWorker）をパッチします。
+- **CDPモード**（タブ単位、ポップアップから開始） — content scriptでは
+  書き換えられない、ページスクリプト直書きの `debugger` 文用です。
+  `chrome.debugger` でアタッチし（Chromeのデバッグ中バナーが表示）、
+  `debugger` 文によるpauseを自動resumeします（実測約2ms/回）。自分の
+  ブレークポイントは維持されます。DevToolsで設定したブレークポイントは
+  拡張側セッションからは見えないため、resume前にpause位置のソース行を
+  確認しています。`debugger` 文と同一行のブレークポイントは区別できず
+  resumeされます。
+
 ポップアップには、そのサイトで迎撃したもの（コンソール上書き試行、
 `Function("debugger")` 生成など）の件数も表示されます。
 
@@ -48,7 +61,9 @@ script を `document_start` で動的登録し、ページスクリプトが動�
 
 拡張機能は**広いホスト権限を持ちません**。サイト有効化時にそのオリジン
 だけの optional host permission を要求し、無効化時に返却します。
-データがブラウザ外に出ることはありません。
+データがブラウザ外に出ることはありません。CDPモード用の `debugger`
+権限は宣言しています（optionalにできないため）。インストール時にChromeが
+表示しますが、アタッチ自体はポップアップで開始したときだけ行われます。
 
 ## インストール
 
@@ -79,13 +94,16 @@ git clone https://github.com/nharu-0630/anti-anti-debug.git
 ## 限界（正直な一覧）
 
 - インライン／外部スクリプトに直書きされた `debugger` 文と直接 `eval` は
-  content script からは書き換えられません。CDP（`chrome.debugger`）を
-  使うモードを計画中です（[PLAN.md](PLAN.md)）。
+  content script からは書き換えられません。その場合はCDPモードを使って
+  ください。CDPモードはタブごとに開始が必要で、有効中はChromeの
+  デバッグ中バナーが表示されます。
 - パッチは原理的に検知可能です（プロパティdescriptor、タイミング、
   スタックトレース）。パッチ済み関数の `Function.prototype.toString` は
   `[native code]` を返しますが、本気のサイトには見抜かれます。
-- Worker内のトラップと、content scriptが実行できない
-  sandboxed/opaque-originフレーム内のトラップは未対応です（計画中）。
+- Service Workerと、content scriptが実行できない
+  sandboxed/opaque-originフレーム内のトラップは未対応です。ラップした
+  Workerの `location.href` はblob URLになり、`blob:` Workerを禁止する
+  ページCSPがあるとラップ済みWorkerがブロックされます。
 - サーバー側検知、WASM内部、`chrome://` ページ、PDFビューアは対象外です。
 - `debugger` を含むタイマーコールバックは無害化したソースから再構築
   するため、そのコールバックのクロージャは失われます。
@@ -106,8 +124,8 @@ anti-debugテストページに対してポップアップUI経由で有効化�
 
 ## ロードマップ
 
-[PLAN.md](PLAN.md) を参照してください。インライン `debugger` 用の任意
-CDPモード、Workerトラップ、設定プロファイルを予定しています。
+[PLAN.md](PLAN.md) を参照してください。設定プロファイルとさらなる
+堅牢化を予定しています。
 
 ## ライセンス
 
