@@ -1,0 +1,70 @@
+name: release
+
+# Build and publish a GitHub Release with the extension zip.
+# Trigger: push a version tag (vX.Y.Z, must match manifest.json), or
+# run manually from the Actions tab (tag is derived from
+# manifest.json and created if missing). If the release already
+# exists, its zip asset is replaced with the freshly built one.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Resolve version and verify tag
+        id: version
+        run: |
+          VERSION="$(node -p "require('./manifest.json').version")"
+          TAG="v${VERSION}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${TAG}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match manifest version ${TAG}" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Install Chrome for Testing
+        run: |
+          npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/browsers" > /tmp/chrome-install.txt
+          cat /tmp/chrome-install.txt
+          echo "CHROME_BIN=$(awk '{print $2}' /tmp/chrome-install.txt)" >> "$GITHUB_ENV"
+
+      - name: E2E tests
+        run: npm run test:e2e
+
+      - name: Build release zip
+        run: |
+          npm run package
+          ls -l dist/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          ZIP="dist/anti-anti-debug-${TAG}.zip"
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP}" \
+              --title "${TAG}" \
+              --generate-notes \
+              --target "${GITHUB_SHA}"
+          fi
+          gh release view "${TAG}" --json url,assets \
+            --jq '{url, assets: [.assets[] | {name, size}]}'
