@@ -214,6 +214,7 @@ async function main() {
     })()`;
 
     // Baseline: protection off, the page's blocking works.
+    await page.evaluate('window.__framesReady.then(() => true)');
     const baseline = await page.evaluate(dispatchInputs);
     check('baseline: F12 handler runs', baseline.results.f12HandlerCalled === true);
     check('baseline: contextmenu handler runs', baseline.results.contextMenuHandlerCalled === true);
@@ -252,7 +253,10 @@ async function main() {
       5000,
     ).catch(() => {});
 
+    await page.evaluate('window.__framesReady.then(() => true)');
     const protectedState = await page.evaluate(dispatchInputs);
+    console.log('baseline results:', JSON.stringify(baseline.results));
+    console.log('protected results:', JSON.stringify(protectedState.results));
     const r = protectedState.results;
     check('protected: F12 handler not called', r.f12HandlerCalled === false);
     check('protected: F12 default not prevented', protectedState.f12DefaultPrevented === false);
@@ -265,6 +269,19 @@ async function main() {
     check('protected: constructor("debugger") sanitized', r.constructorResult === 43);
     check('protected: eval("debugger") sanitized', r.evalResult === 44);
     check('protected: timer trap keeps ticking', r.trapTicks > 0, `ticks=${r.trapTicks}`);
+    check('protected: outerWidth spoof locked', r.outerConfigurable === false);
+    check('protected: id getter probe not fired', r.idGetterFired === false);
+    check('protected: toString getter probe not fired', r.toStringGetterFired === false);
+    check('protected: about:blank iframe realm patched', r.iframeInstalled === true);
+    check('protected: iframe Function sanitized', r.iframeFunctionResult === 45);
+    check('protected: srcdoc iframe realm patched', r.srcdocInstalled === true);
+    check('protected: blob iframe realm patched', r.blobInstalled === true);
+    const iframeGetterConfigurable = await page.evaluate(
+      `Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').configurable`,
+    );
+    check('protected: contentWindow getter patched', iframeGetterConfigurable === false);
+    const outerEqualsInner = await page.evaluate('window.outerWidth === window.innerWidth');
+    check('protected: outerWidth equals innerWidth', outerEqualsInner === true);
 
     // Detection counts recorded by the service worker (messages from
     // the bridge are async, so poll briefly).
@@ -289,6 +306,7 @@ async function main() {
       'function-debugger',
       'eval-debugger',
       'timer-debugger',
+      'console-probe',
     ]) {
       check(`detection recorded: ${kind}`, (detections[kind] || 0) > 0);
     }

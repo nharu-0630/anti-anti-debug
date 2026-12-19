@@ -1,1 +1,12 @@
-{"description":"Chrome extension that neutralizes anti-debug tricks (F12/context-menu blocking, debugger traps, console tampering) on sites you enable.","license":"MIT","name":"anti-anti-debug","private":true,"scripts":{"test":"node --test tests/unit.test.mjs","test:e2e":"node tests/e2e.mjs"},"type":"module","version":"0.1.0"}
+{
+  "description": "Chrome extension that neutralizes anti-debug tricks (F12/context-menu blocking, debugger traps, console tampering) on sites you enable.",
+  "license": "MIT",
+  "name": "anti-anti-debug",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/unit.test.mjs",
+    "test:e2e": "node tests/e2e.mjs"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}

@@ -1,12 +1,13 @@
 // Shared constants and helpers for the service worker and the popup.
 
-export const FEATURES = ['input', 'selection', 'console', 'code'];
+export const FEATURES = ['input', 'selection', 'console', 'code', 'detect'];
 
 export const DEFAULT_FEATURES = {
   input: true,
   selection: false,
   console: true,
   code: true,
+  detect: true,
 };
 
 export function normalizeFeatures(features) {

@@ -26,6 +26,15 @@ Chrome拡張機能です。
   文字列リテラル・コメント・テンプレートリテラル・正規表現リテラルは
   触りません。
 
+- **DevTools検知** — `outerWidth`/`outerHeight` は内側サイズを返し
+  （ドック型DevToolsの寸法比較対策）、検知プローブ用getter
+  （`id`/`toString`等）を持つconsole引数は、本来のconsoleが整形する前に
+  安全な代替物へ置換します。`HTMLIFrameElement` の
+  `contentWindow`/`contentDocument` getterは、content scriptが届かなかった
+  同一オリジンrealmを、ページコードが未パッチの `Function` を借りる前に
+  パッチします。パッチ済み関数の `Function.prototype.toString` は
+  `[native code]` を返します。
+
 ポップアップには、そのサイトで迎撃したもの（コンソール上書き試行、
 `Function("debugger")` 生成など）の件数も表示されます。
 
@@ -75,8 +84,8 @@ git clone https://github.com/nharu-0630/anti-anti-debug.git
 - パッチは原理的に検知可能です（プロパティdescriptor、タイミング、
   スタックトレース）。パッチ済み関数の `Function.prototype.toString` は
   `[native code]` を返しますが、本気のサイトには見抜かれます。
-- 新規iframe realmから取る未パッチの `Function`、Worker内のトラップは
-  未対応です（計画中）。
+- Worker内のトラップと、content scriptが実行できない
+  sandboxed/opaque-originフレーム内のトラップは未対応です（計画中）。
 - サーバー側検知、WASM内部、`chrome://` ページ、PDFビューアは対象外です。
 - `debugger` を含むタイマーコールバックは無害化したソースから再構築
   するため、そのコールバックのクロージャは失われます。
@@ -97,9 +106,8 @@ anti-debugテストページに対してポップアップUI経由で有効化�
 
 ## ロードマップ
 
-[PLAN.md](PLAN.md) を参照してください。DevTools検知回避（ウィンドウ寸法
-偽装、コンソールgetterトラップ）、iframe realmパッチ、インライン
-`debugger` 用の任意CDPモードを予定しています。
+[PLAN.md](PLAN.md) を参照してください。インライン `debugger` 用の任意
+CDPモード、Workerトラップ、設定プロファイルを予定しています。
 
 ## ライセンス
 

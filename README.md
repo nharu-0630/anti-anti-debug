@@ -28,6 +28,15 @@ Each countermeasure can be toggled individually:
   stripper is a small scanner that leaves string literals, comments,
   template literals, and regex literals untouched.
 
+- **DevTools detection** — `outerWidth`/`outerHeight` report the inner
+  size (docked-DevTools size comparison), console arguments carrying
+  detection-probe getters (`id`/`toString`/etc.) are replaced with safe
+  stand-ins before the native console formats them, and
+  `HTMLIFrameElement` `contentWindow`/`contentDocument` getters patch
+  any same-origin realm the content script did not reach before page
+  code can borrow its pristine `Function`. Patched functions report
+  `[native code]` from `Function.prototype.toString`.
+
 The popup also shows what was intercepted on the current site
 (e.g. console overwrite attempts, `Function("debugger")` creations).
 
@@ -79,8 +88,8 @@ Then load the cloned folder as an unpacked extension as above.
 - Patching is detectable in principle (property descriptors, timing,
   stack traces). Patched functions report `[native code]` from
   `Function.prototype.toString`, but a determined site can still tell.
-- A pristine `Function` obtained from a freshly created iframe realm,
-  and traps inside Workers, are not covered yet (planned).
+- Traps inside Workers, and inside sandboxed/opaque-origin frames
+  (where content scripts cannot run), are not covered yet (planned).
 - Server-side detection, WASM internals, `chrome://` pages, and the
   PDF viewer are out of scope.
 - Timer callbacks containing `debugger` are rebuilt from sanitized
@@ -103,9 +112,8 @@ that disabling restores baseline behavior.
 
 ## Roadmap
 
-See [PLAN.md](PLAN.md): DevTools-detection bypass (window-size spoofing,
-console getter traps), iframe-realm patching, and an optional CDP mode
-for inline `debugger` statements.
+See [PLAN.md](PLAN.md): an optional CDP mode for inline `debugger`
+statements, Worker traps, and settings profiles.
 
 ## License
 

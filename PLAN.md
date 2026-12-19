@@ -1,8 +1,18 @@
 # Anti-Anti-Debug Chrome拡張 計画
 
 作成: 2026-12-19
-状態: Phase 1（MVP）実装済み・v0.1.0としてGitHub公開。
-Phase 2以降（検知回避・iframe realm・CDPモード）は未着手。
+状態: Phase 1（MVP）v0.1.0、Phase 2（検知回避）v0.2.0 としてGitHub公開済み。
+Phase 3以降（CDPモード・Worker）は未着手。
+
+Phase 2で実装したもの:
+- detectガード（デフォルトON、個別トグル）: outerWidth/outerHeight偽装、
+  console引数の検知プローブgetter無害化、HTMLIFrameElement
+  contentWindow/contentDocument getter経由のrealmパッチ。
+- 実測: about:blank/srcdoc/blob iframeにはcontent script自体が注入される
+  ため、getterパッチは多層防御（届かなかったrealm用）。
+- hookをrealm単位（installGuards(win)）に再構成し、iframe realmにも
+  同じガード一式を適用できるようにした。
+- e2e 35/35通過（Chrome for Testing 159）。
 
 MVPで確定した事項:
 - 配布形態: GitHub公開（MIT）。リリースzipを添付。

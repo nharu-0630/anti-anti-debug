@@ -10,6 +10,8 @@ const DETECTION_LABELS = {
   'eval-debugger': 'detectEvalDebugger',
   'timer-debugger': 'detectTimerDebugger',
   'code-tamper': 'detectCodeTamper',
+  'console-probe': 'detectConsoleProbe',
+  'iframe-realm': 'detectIframeRealm',
 };
 
 for (const el of document.querySelectorAll('[data-i18n]')) {

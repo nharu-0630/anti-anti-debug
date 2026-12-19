@@ -23,6 +23,15 @@
         constructorResult: null,
         evalResult: null,
         trapTicks: 0,
+        outerOwnDescriptor: false,
+        idGetterFired: false,
+        toStringGetterFired: false,
+        iframeFunctionResult: null,
+        iframeInstalled: false,
+        iframeFunctionIsMain: null,
+        srcdocInstalled: null,
+        blobInstalled: null,
+        outerConfigurable: null,
       };
 
       // Input blocking
@@ -58,6 +67,73 @@
         (function () {}).constructor('debugger; return 43;')();
       const indirectEval = eval;
       window.__results.evalResult = indirectEval('debugger; 44;');
+
+      // DevTools detection probes
+      window.__results.outerOwnDescriptor = Boolean(
+        Object.getOwnPropertyDescriptor(window, 'outerWidth'),
+      );
+      const probeElement = document.createElement('div');
+      Object.defineProperty(probeElement, 'id', {
+        get() {
+          window.__results.idGetterFired = true;
+          return 'probe';
+        },
+      });
+      console.log(probeElement);
+      const probeObject = {};
+      Object.defineProperty(probeObject, 'toString', {
+        get() {
+          window.__results.toStringGetterFired = true;
+          return () => 'probe';
+        },
+      });
+      console.log(probeObject);
+
+      // Iframe realm bypass attempt: pristine Function from a fresh frame
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      try {
+        window.__results.iframeInstalled = Boolean(frame.contentWindow.__AAD_INSTALLED__);
+        window.__results.iframeFunctionIsMain = frame.contentWindow.Function === Function;
+        window.__results.iframeFunctionResult =
+          frame.contentWindow.Function('debugger; return 45;')();
+      } catch (error) {
+        window.__results.iframeFunctionResult = String(error);
+      }
+
+      window.__results.outerConfigurable =
+        Object.getOwnPropertyDescriptor(window, 'outerWidth')?.configurable ?? null;
+
+      window.__framesReady = Promise.all([
+        new Promise((resolve) => {
+          const f = document.createElement('iframe');
+          f.srcdoc = '<html><body>srcdoc</body></html>';
+          f.onload = () => {
+            try {
+              window.__results.srcdocInstalled = Boolean(f.contentWindow.__AAD_INSTALLED__);
+            } catch {
+              window.__results.srcdocInstalled = 'inaccessible';
+            }
+            resolve();
+          };
+          document.body.appendChild(f);
+        }),
+        new Promise((resolve) => {
+          const f = document.createElement('iframe');
+          f.src = URL.createObjectURL(
+            new Blob(['<html><body>blob</body></html>'], { type: 'text/html' }),
+          );
+          f.onload = () => {
+            try {
+              window.__results.blobInstalled = Boolean(f.contentWindow.__AAD_INSTALLED__);
+            } catch {
+              window.__results.blobInstalled = 'inaccessible';
+            }
+            resolve();
+          };
+          document.body.appendChild(f);
+        }),
+      ]);
 
       // Timer trap: rebuilt callback must keep ticking without pausing
       setInterval(function () {
