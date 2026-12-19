@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <h1 data-i18n="optionsTitle"></h1>
+    <p id="error" class="error" hidden></p>
+    <p id="status" class="note" hidden></p>
+
+    <section>
+      <h2 data-i18n="enabledSites"></h2>
+      <p id="no-sites" class="note" data-i18n="noEnabledSites" hidden></p>
+      <div id="site-list"></div>
+    </section>
+
+    <section>
+      <h2 data-i18n="defaultFeatures"></h2>
+      <div id="defaults"></div>
+    </section>
+
+    <section class="actions">
+      <button id="export" data-i18n="exportSettings"></button>
+      <button id="import" data-i18n="importSettings"></button>
+      <input type="file" id="import-file" accept="application/json" hidden />
+    </section>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

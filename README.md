@@ -52,7 +52,13 @@ Each countermeasure can be toggled individually:
   `debugger` statement is indistinguishable and will be resumed.
 
 The popup also shows what was intercepted on the current site
-(e.g. console overwrite attempts, `Function("debugger")` creations).
+(e.g. console overwrite attempts, `Function("debugger")` creations),
+offers Standard / Full / Minimal feature presets, and links to the
+settings page: enabled-site list with per-site toggles, default
+protections for new sites, and JSON export/import (import requests
+host permission for the imported origins in one prompt and skips any
+that are declined). Revoking a site's host permission in Chrome's UI
+automatically removes the site.
 
 ## How it works
 

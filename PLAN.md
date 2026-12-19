@@ -2,7 +2,10 @@
 
 作成: 2026-12-19
 状態: Phase 1（MVP）v0.1.0、Phase 2（検知回避）v0.2.0、
-Phase 3（CDPモード＋Worker）v0.3.0 としてGitHub公開済み。
+Phase 3（CDPモード＋Worker）v0.3.0、Phase 4（設定ページ・プリセット・
+import/export・権限失効時の自動解除・パッケージング）v0.4.0 として
+GitHub公開済み。残りはCIワークフローのpush（ghトークンにworkflow
+スコープが必要）と、Service Worker / sandboxedフレーム対応の検討。
 
 Phase 3のPoC結果と実装:
 - CDP自動resume: インライン `debugger` のpauseを約2msでresume

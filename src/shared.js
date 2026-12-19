@@ -11,6 +11,27 @@ export const DEFAULT_FEATURES = {
   worker: true,
 };
 
+// Built-in feature presets, applied from the popup / options page.
+export const PRESETS = {
+  standard: { ...DEFAULT_FEATURES },
+  full: {
+    input: true,
+    selection: true,
+    console: true,
+    code: true,
+    detect: true,
+    worker: true,
+  },
+  minimal: {
+    input: true,
+    selection: false,
+    console: true,
+    code: false,
+    detect: false,
+    worker: false,
+  },
+};
+
 export function normalizeFeatures(features) {
   const out = { ...DEFAULT_FEATURES };
   if (features && typeof features === 'object') {

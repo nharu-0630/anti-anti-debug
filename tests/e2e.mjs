@@ -360,6 +360,89 @@ async function main() {
       check(`detection recorded: ${kind}`, (detections[kind] || 0) > 0);
     }
 
+    // --- Presets + options page ---
+    await popup.click('[data-preset="full"]');
+    await waitFor(() =>
+      popup.evaluate(
+        `document.querySelector('[data-feature="selection"]').checked === true`,
+      ),
+    );
+    check('preset full: selection enabled', true);
+    await popup.click('[data-preset="minimal"]');
+    await waitFor(() =>
+      popup.evaluate(
+        `document.querySelector('[data-feature="code"]').checked === false &&
+         document.querySelector('[data-feature="console"]').checked === true`,
+      ),
+    );
+    check('preset minimal: code off, console on', true);
+    await popup.click('[data-preset="standard"]');
+    await waitFor(() =>
+      popup.evaluate(
+        `document.querySelector('[data-feature="worker"]').checked === true &&
+         document.querySelector('[data-feature="selection"]').checked === false`,
+      ),
+    );
+    check('preset standard: restored defaults', true);
+
+    const optionsTargetInfo = await newTarget(
+      `chrome-extension://${extensionId}/src/options.html`,
+    );
+    const options = new CdpTarget(optionsTargetInfo.webSocketDebuggerUrl);
+    await waitFor(() =>
+      options.evaluate(`document.querySelectorAll('.site').length === 1`),
+    );
+    const optionsOrigin = await options.evaluate(
+      `document.querySelector('.site').dataset.origin`,
+    );
+    check('options: enabled site listed', optionsOrigin === origin, optionsOrigin);
+    await options.click('#defaults input[data-feature="selection"]');
+    await sleep(300);
+    await options.send('Page.reload');
+    await waitFor(() =>
+      options.evaluate(
+        `document.querySelector('#defaults input[data-feature="selection"]')?.checked === true`,
+      ),
+    );
+    check('options: default features persist', true);
+    await options.click('#defaults input[data-feature="selection"]');
+    await sleep(300);
+    const exportCheck = await options.evaluate(`(async () => {
+      const exported = await chrome.runtime.sendMessage({ type: 'aad:exportData' });
+      const imported = await chrome.runtime.sendMessage({
+        type: 'aad:importData',
+        data: {
+          app: 'anti-anti-debug',
+          version: 1,
+          sites: {
+            'http://127.0.0.1:9': { features: { input: true } },
+            'not-a-url': { features: {} },
+          },
+        },
+      });
+      const all = await chrome.runtime.sendMessage({ type: 'aad:getAll' });
+      await chrome.runtime.sendMessage({
+        type: 'aad:setSite',
+        origin: 'http://127.0.0.1:9',
+        enabled: false,
+        features: {},
+      });
+      return {
+        exportHasSite: Boolean(exported.data.sites[${JSON.stringify(origin)}]),
+        imported: imported.imported,
+        skipped: imported.skipped,
+        importListed: Boolean(all.sites['http://127.0.0.1:9']),
+      };
+    })()`);
+    check('options: export includes site', exportCheck.exportHasSite);
+    check(
+      'options: import registers valid origin, skips invalid',
+      exportCheck.imported.length === 1 &&
+        exportCheck.skipped.length === 1 &&
+        exportCheck.importListed,
+      JSON.stringify(exportCheck),
+    );
+
     // --- CDP mode PoC ---
     // The test harness itself is an external CDP client with the
     // Debugger domain enabled, simulating DevTools being open. The

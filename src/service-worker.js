@@ -16,6 +16,7 @@ import {
 
 const SITES_KEY = 'sites';
 const DETECTIONS_KEY = 'detections';
+const DEFAULTS_KEY = 'defaultFeatures';
 
 async function getSites() {
   const stored = await chrome.storage.local.get(SITES_KEY);
@@ -24,6 +25,11 @@ async function getSites() {
 
 async function saveSites(sites) {
   await chrome.storage.local.set({ [SITES_KEY]: sites });
+}
+
+async function getDefaults() {
+  const stored = await chrome.storage.local.get(DEFAULTS_KEY);
+  return normalizeFeatures(stored[DEFAULTS_KEY]);
 }
 
 function scriptsFor(origin, features) {
@@ -109,6 +115,26 @@ async function reconcile() {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
+  reconcile();
+});
+
+// If the user revokes a site's host permission from Chrome's UI, drop
+// the site so stored state matches reality. Re-granting reconciles.
+chrome.permissions.onRemoved.addListener(async (permissions) => {
+  const removedOrigins = permissions.origins || [];
+  if (removedOrigins.length === 0) return;
+  const sites = await getSites();
+  let changed = false;
+  for (const origin of Object.keys(sites)) {
+    if (removedOrigins.includes(hostPatternOf(origin))) {
+      await unregister(origin);
+      delete sites[origin];
+      changed = true;
+    }
+  }
+  if (changed) await saveSites(sites);
+});
+chrome.permissions.onAdded.addListener(() => {
   reconcile();
 });
 chrome.runtime.onStartup.addListener(() => {
@@ -281,7 +307,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({
           ok: true,
           enabled: Boolean(site),
-          features: normalizeFeatures(site?.features),
+          features: site ? normalizeFeatures(site.features) : await getDefaults(),
           detections: detections[message.origin] || {},
         });
         return;
@@ -335,6 +361,67 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.type === 'aad:cdpState') {
         const session = cdpSessions.get(message.tabId);
         sendResponse({ ok: true, active: Boolean(session) });
+        return;
+      }
+
+      if (message.type === 'aad:getAll') {
+        sendResponse({
+          ok: true,
+          sites: await getSites(),
+          defaults: await getDefaults(),
+        });
+        return;
+      }
+
+      if (message.type === 'aad:setDefaults') {
+        const defaults = normalizeFeatures(message.features);
+        await chrome.storage.local.set({ [DEFAULTS_KEY]: defaults });
+        sendResponse({ ok: true, defaults });
+        return;
+      }
+
+      if (message.type === 'aad:exportData') {
+        sendResponse({
+          ok: true,
+          data: {
+            app: 'anti-anti-debug',
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            defaults: await getDefaults(),
+            sites: await getSites(),
+          },
+        });
+        return;
+      }
+
+      if (message.type === 'aad:importData') {
+        const data = message.data || {};
+        if (data.defaults) {
+          await chrome.storage.local.set({
+            [DEFAULTS_KEY]: normalizeFeatures(data.defaults),
+          });
+        }
+        const sites = await getSites();
+        const imported = [];
+        const skipped = [];
+        for (const [origin, site] of Object.entries(data.sites || {})) {
+          if (!originOf(origin) || originOf(origin) !== origin) {
+            skipped.push(origin);
+            continue;
+          }
+          const features = normalizeFeatures(site?.features);
+          try {
+            // Throws when host permission for the origin is missing;
+            // the options page requests it before importing.
+            await register(origin, features);
+            sites[origin] = { features, updatedAt: Date.now() };
+            imported.push(origin);
+          } catch {
+            skipped.push(origin);
+          }
+        }
+        await saveSites(sites);
+        sendResponse({ ok: true, imported, skipped });
         return;
       }
 

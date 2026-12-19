@@ -5,8 +5,9 @@
   "private": true,
   "scripts": {
     "test": "node --test tests/unit.test.mjs",
-    "test:e2e": "node tests/e2e.mjs"
+    "test:e2e": "node tests/e2e.mjs",
+    "package": "node scripts/package.mjs"
   },
   "type": "module",
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

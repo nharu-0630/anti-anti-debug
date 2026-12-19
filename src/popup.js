@@ -1,4 +1,4 @@
-import { FEATURES, hostPatternOf, originOf } from './shared.js';
+import { FEATURES, PRESETS, hostPatternOf, originOf } from './shared.js';
 
 const DETECTION_LABELS = {
   'protected-input': 'detectProtectedInput',
@@ -129,6 +129,19 @@ async function init() {
         if (enabledEl.checked) apply();
       });
   }
+  for (const button of document.querySelectorAll('[data-preset]')) {
+    button.addEventListener('click', () => {
+      const preset = PRESETS[button.dataset.preset];
+      if (!preset) return;
+      for (const name of FEATURES) {
+        document.querySelector(`[data-feature="${name}"]`).checked = preset[name];
+      }
+      if (enabledEl.checked) apply();
+    });
+  }
+  document.getElementById('open-options').addEventListener('click', () => {
+    chrome.runtime.openOptionsPage();
+  });
   document.getElementById('reload').addEventListener('click', async () => {
     if (typeof tabId === 'number') {
       await chrome.tabs.reload(tabId);
